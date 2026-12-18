@@ -74,6 +74,7 @@
         // Only auto-scroll if the user was already at the bottom, so scrolling up to read is not disturbed.
         var atEnd = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 20;
         logEl.textContent += d.text;
+        if (logEl.textContent.length > 200000) logEl.textContent = logEl.textContent.slice(-150000);
         if (atEnd) logEl.scrollTop = logEl.scrollHeight;
       }
       logOffset = d.offset;
@@ -107,7 +108,7 @@
     }).then(function (d) {
       if (!d) return;
       termBox.hidden = false;
-      if (d.text) { var t = document.getElementById("term"); t.textContent += d.text; t.scrollTop = t.scrollHeight; }
+            if (d.text) { var t = document.getElementById("term"); t.textContent += d.text; if (t.textContent.length > 200000) t.textContent = t.textContent.slice(-150000); t.scrollTop = t.scrollHeight; }
       termAfter = d.after;
     }).catch(function () {});
   }
