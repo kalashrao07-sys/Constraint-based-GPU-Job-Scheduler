@@ -170,3 +170,11 @@ body.home-page{background:#fff}
   .ed-layout{grid-template-columns:1fr}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+
+#term-box, #term, #log, pre.log {
+  height: 18rem !important;
+  min-height: 18rem !important;
+  max-height: 18rem !important;
+  flex: none !important;
+  overflow-y: auto !important;
+}
