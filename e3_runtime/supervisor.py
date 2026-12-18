@@ -24,7 +24,7 @@ from e2_persistence import Repository
 from . import recovery
 
 # (name, python module) of each child process. They are started with 'python -m module'.
-CHILDREN = [("web", "e4_web.app"), ("scheduler", "e1_scheduling.scheduler"), ("monitor", "e3_runtime.provider_monitor")]
+CHILDREN = [("web", "e4_web.app"), ("scheduler", "e1_scheduling.scheduler"), ("monitor", "e3_runtime.provider_monitor"), ("autoscaler", "e3_runtime.autoscaler")]
 
 
 class Supervisor:
