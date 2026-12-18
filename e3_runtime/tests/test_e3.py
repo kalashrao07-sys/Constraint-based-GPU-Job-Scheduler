@@ -190,7 +190,8 @@ class PlatformFlowTests(unittest.TestCase):
         self.assertTrue(e.run_until(lambda: e.repo.get_job(j)["state"] == "completed", tries=40))
         self.assertEqual(e.repo.get_job(j)["result_note"], "stopped by user")
         self.assertEqual(e.repo.check_consistency(), [])
-
+        
+    @unittest.skipIf(os.name == "nt", "terminal relay uses a POSIX shell; production runs docker exec bash on Linux")
     def test_terminal_relay_between_browser_and_job_sandbox(self):
         e = Env(scripts=True)
         e.agent.exec_factory = lambda entry: ["sh"]            # stands in for `docker exec -i <container> bash`
