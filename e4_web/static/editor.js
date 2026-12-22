@@ -1,28 +1,20 @@
-// VS Code-style workspace: explorer tree, tabs, Monaco editor, Output panel, GPU terminal, Run/Stop.
-// Everything talks to the server over JSON (the JSON content type also protects these calls from CSRF):
-//   /api/files            list/read (GET), save (PUT), delete file or folder (DELETE)
-//   /api/files/rename     rename a file or folder (POST)
-//   /api/gpu-status       is a GPU online/free/accepting user code? (GET)  -> used so Run never pretends
-//   /jobs                 submit a job (POST), /jobs/<id> status, /jobs/<id>/log output, /jobs/<id>/stop cancel
-//   /jobs/<id>/term       interactive terminal of a running session job (GET output, POST input)
-// The code itself is executed on the allocated GPU worker (in a sandbox), never in this browser or on this server.
+// The code editor page: file tree, tabs, Monaco, output panel, GPU terminal and Run/Stop.
+// All calls are JSON (which also covers CSRF). User code only runs on the GPU worker, never here.
 (function () {
   var $ = function (id) { return document.getElementById(id); };
 
-  // ---------------------------------------------------------------- state
-  var files = [];                 // [{path, size}] as last listed by the server
+  var files = [];                 // [{path, size}] from the server
   var tabs = [];                  // open file paths, in tab order
-  var buf = {};                   // path -> {text, saved}: current text and the text last saved (dirty = they differ)
-  var models = {};                // path -> Monaco text model (only when Monaco is in use)
+  var buf = {};                   // path -> {text, saved}; dirty when they differ
+  var models = {};                // path -> Monaco model (not used by the fallback)
   var active = null;              // path of the visible tab
-  var open = {};                  // folder path -> true when expanded in the tree
-  var selFolder = "";             // folder where "+ File" creates (the folder row last clicked)
+  var open = {};                  // folder path -> expanded?
+  var selFolder = "";             // where + File creates
   var monacoEditor = null, useMonaco = false;
-  var run = { id: null, off: 0, timer: null, lastState: null };   // the script job started by Run
-  var term = { id: null, after: 0, timer: null, ready: false };    // the interactive GPU session
+  var run = { id: null, off: 0, timer: null, lastState: null };   // job started by Run
+  var term = { id: null, after: 0, timer: null, ready: false };    // terminal session
   var gpu = { online: 0, free: 0, max: 0, scriptsOk: false };      // last /api/gpu-status
 
-  // ---------------------------------------------------------------- small helpers
   function api(method, url, body) {
     var o = { method: method, credentials: "same-origin", headers: { "Accept": "application/json" } };
     if (body !== undefined) { o.headers["Content-Type"] = "application/json"; o.body = JSON.stringify(body); }
@@ -31,7 +23,7 @@
     });
   }
   function el(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
-  // Pick syntax highlighting from the file extension (Monaco has many more; these are the common ones for GPU work).
+  // syntax highlighting from the file extension
   function langOf(p) {
     var m = /\.([A-Za-z0-9]+)$/.exec(p); var ext = m ? m[1].toLowerCase() : "";
     return ({ py: "python", json: "json", md: "markdown", js: "javascript", sh: "shell", yaml: "yaml", yml: "yaml", txt: "plaintext",
@@ -40,7 +32,6 @@
   function isDirty(p) { return buf[p] && buf[p].text !== buf[p].saved; }
   function anyDirty() { return tabs.some(isDirty); }
   function getText() { return useMonaco ? monacoEditor.getValue() : $("fallback").value; }
-  // Output panel: append text, optionally styled as an error; keep scrolled to the bottom.
   function out(text, isErr) {
     var box = $("out");
     if (isErr) { var s = el("span", "err", text); box.appendChild(s); } else { box.appendChild(document.createTextNode(text)); }
@@ -52,9 +43,8 @@
     $("tab-out").className = which === "out" ? "on" : ""; $("tab-term").className = which === "term" ? "on" : "";
   }
 
-  // ---------------------------------------------------------------- explorer tree
   function buildTree() {
-    // Turn flat paths ("a/b/c.py") into nested folders. ".keep" files only mark empty folders and are never shown.
+    // flat paths to nested folders; ".keep" only marks an empty folder, so hide it
     var root = { dirs: {}, files: [] };
     files.forEach(function (f) {
       var parts = f.path.split("/"), node = root;
@@ -88,7 +78,6 @@
     })(buildTree(), "", 0);
     if (!files.length) host.appendChild(el("div", "row", "No files yet. Click + File."));
   }
-  // Hover buttons on every row: rename and delete.
   function actions(path, isFolder) {
     var box = el("span", "acts");
     var r = el("button", "", "✎"); r.title = "Rename";
@@ -101,7 +90,6 @@
     return api("GET", "/api/files").then(function (x) { files = (x.data.files || []); renderTree(); });
   }
 
-  // ---------------------------------------------------------------- tabs
   function renderTabs() {
     var bar = $("tabs"); bar.textContent = "";
     tabs.forEach(function (p) {
@@ -116,7 +104,7 @@
     });
     $("empty").hidden = tabs.length > 0;
   }
-  // Show one tab: in Monaco switch the model; in the plain fallback save/restore the textarea text.
+  // the fallback has one textarea, so save its text before switching
   function activate(p) {
     if (active && !useMonaco && buf[active]) buf[active].text = $("fallback").value;
     active = p;
@@ -148,7 +136,6 @@
     if (active === p) { active = null; activate(tabs.length ? tabs[Math.min(i, tabs.length - 1)] : null); } else renderTabs();
   }
 
-  // ---------------------------------------------------------------- file operations
   function saveFile(p) {
     if (!buf[p]) return Promise.resolve(true);
     if (p === active && !useMonaco) buf[p].text = $("fallback").value;
@@ -174,7 +161,7 @@
     var name = prompt("New folder name:", selFolder ? selFolder + "/" : "");
     if (!name) return;
     name = name.trim().replace(/\\/g, "/").replace(/\/$/, "");
-    // Folders exist only as path prefixes, so a hidden ".keep" file makes an empty folder appear.
+    // folders are only path prefixes, so a hidden ".keep" file makes an empty one appear
     api("PUT", "/api/files", { path: name + "/.keep", content: "" }).then(function (x) {
       if (!x.ok) { alert(x.data.error || "could not create the folder"); return; }
       open[name] = true; selFolder = name; loadList();
@@ -188,7 +175,7 @@
       return api("POST", "/api/files/rename", { path: path, new_path: to });
     }).then(function (x) {
       if (!x || !x.ok) { alert((x && x.data.error) || "rename failed"); return; }
-      // Re-point open tabs: a tab for the renamed file (or a file inside the renamed folder) now has a new path.
+      // move open tabs of the renamed file or folder to the new path
       tabs.slice().forEach(function (t) {
         if (t === path || t.indexOf(path + "/") === 0) {
           var nt = to + t.slice(path.length), text = buf[t].text, wasActive = active === t;
@@ -208,7 +195,6 @@
     });
   }
 
-  // ---------------------------------------------------------------- GPU availability (honest status)
   function refreshGpu() {
     api("GET", "/api/gpu-status").then(function (x) {
       if (!x.ok) return;
@@ -220,7 +206,7 @@
       else { c.textContent = gpu.free + " GPU free · up to " + gpu.max + " GB"; c.className = "chip ok"; }
     });
   }
-  // Returns an error message if nothing can run the job right now, or null if it is fine to submit.
+  // why nothing can run the job right now, or null
   function cannotRun(memGb) {
     if (!gpu.online) return "No GPU is online right now, so nothing was started. Ask the admin to bring a GPU worker online.";
     if (!gpu.scriptsOk) return "A GPU is online, but no worker accepts user code (its sandbox is not enabled), so nothing was started.";
@@ -228,7 +214,6 @@
     return null;
   }
 
-  // ---------------------------------------------------------------- Run / Stop (script job)
   function stopWatching() { clearInterval(run.timer); run.timer = null; $("run-btn").disabled = false; $("stop-btn").disabled = true; }
   var BAD_NOTE = /fail|error|killed|stopped|time limit|timed out|cancel|exit code [1-9]|traceback/i;
 
@@ -256,7 +241,7 @@
       });
     });
   }
-  // Poll the job's status and its log. The status text always reflects the TRUE state from the server.
+  // status text always comes from the server
   function pollRun() {
     var id = run.id;
     api("GET", "/jobs/" + id).then(function (s) {
@@ -287,7 +272,6 @@
     });
   }
 
-  // ---------------------------------------------------------------- GPU terminal (interactive session job)
   function startTerminal() {
     if (term.id) { endTerminal(); return; }
     showPanel("term"); $("term").textContent = "";
@@ -315,7 +299,7 @@
         if (x.data.text) { t.textContent += x.data.text; t.scrollTop = t.scrollHeight; }
         term.after = x.data.after;
       } else if (x.status === 409) {
-        // Not running yet (still queued) or already finished: ask the job itself so the message is truthful.
+        // still queued or already finished, so ask the job which
         api("GET", "/jobs/" + term.id).then(function (s) {
           if (s.ok && s.data.state === "completed") { endTerminal(); $("term").textContent += (s.data.result_note || "") + "\n"; }
         });
@@ -331,7 +315,6 @@
     });
   });
 
-  // ---------------------------------------------------------------- wiring
   $("run-btn").addEventListener("click", runFile);
   $("stop-btn").addEventListener("click", stopRun);
   $("new-file").addEventListener("click", newFile);
@@ -347,11 +330,11 @@
   });
   window.addEventListener("beforeunload", function (e) { if (anyDirty()) { e.preventDefault(); e.returnValue = ""; } });
 
-  // Offline mode: plain textarea instead of Monaco (no syntax colours, everything else works).
+  // without Monaco (offline) use a plain textarea
   function useFallback() { useMonaco = false; $("monaco").hidden = true; $("fallback").hidden = false; boot(); }
   function boot() { showPanel("out"); loadList(); renderTabs(); refreshGpu(); setInterval(refreshGpu, 5000); }
 
-  // Load Monaco from a CDN; if it cannot be reached within 4 s, use the plain textarea.
+  // give the CDN 4 seconds, then fall back
   var failTimer = setTimeout(useFallback, 4000);
   var s = document.createElement("script");
   s.src = "https://cdn.jsdelivr.net/npm/monaco-editor@0.45.0/min/vs/loader.js";

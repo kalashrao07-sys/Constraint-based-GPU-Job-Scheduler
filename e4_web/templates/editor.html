@@ -2,8 +2,7 @@
 {% block title %}Code editor{% endblock %}
 {% block content %}
 <link rel="stylesheet" href="{{ url_for('static', filename='editor.css') }}">
-<!-- A lightweight VS Code-style workspace: explorer (files and folders), tabs, editor, and an output/terminal panel.
-     All behaviour is in static/editor.js; the files live on the server (see /api/files) and run on the GPU worker. -->
+<!-- behaviour is in static/editor.js; files are saved on the server and run on the GPU worker -->
 <section class="ide" id="editor-app">
   <div class="ide-top">
     <div class="ide-run">

@@ -1,14 +1,13 @@
-// Soft animated "network" background for the login and home pages (light red nodes joined by faint lines).
-// Pauses when the tab is hidden; shows one still frame if the visitor prefers reduced motion.
-// Purely decorative; it has no connection to the server. Exits quietly if the page has no <canvas id=netbg>.
+// Decorative network animation behind the login and home pages.
+// Still frame for reduced motion, paused while the tab is hidden.
 (function () {
   var cv = document.getElementById("netbg"); if (!cv) return;
-  // Colour depends on the portal: teal for the exchange (body class 'exchange'), red for the college portal.
+  // teal on the exchange, red on the college portal
   var rgb = document.body.classList.contains("exchange") ? "15,118,110" : "214,72,72";
-  // dpr = device pixel ratio (capped at 2) so the canvas is sharp on high-DPI screens without being slow.
+  // cap the pixel ratio at 2: sharp enough without being slow
   var ctx = cv.getContext("2d"), w = 0, h = 0, dpr = Math.min(window.devicePixelRatio || 1, 2), nodes = [], raf = null;
   var still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  // Resize the canvas and create a number of nodes proportional to screen area (between 24 and 70).
+  // number of nodes follows the screen area
   function size() {
     w = window.innerWidth; h = window.innerHeight;
     cv.width = w * dpr; cv.height = h * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -16,7 +15,7 @@
     nodes = [];
     for (var i = 0; i < n; i++) nodes.push({ x: Math.random() * w, y: Math.random() * h, vx: (Math.random() - .5) * .35, vy: (Math.random() - .5) * .35, r: 1.6 + Math.random() * 2 });
   }
-  // Draw one frame: move each node (bounce at edges), join nodes closer than 150 px with a line that fades with distance, draw the dots.
+  // nodes closer than 150px get a line that fades with distance
   function frame() {
     ctx.clearRect(0, 0, w, h);
     for (var i = 0; i < nodes.length; i++) {
@@ -28,12 +27,10 @@
       }
       ctx.fillStyle = "rgba(" + rgb + ",.38)"; ctx.beginPath(); ctx.arc(a.x, a.y, a.r, 0, 6.2832); ctx.fill();
     }
-    // Keep animating unless the user prefers reduced motion.
     if (!still) raf = requestAnimationFrame(frame);
   }
   size(); frame();
   window.addEventListener("resize", function () { size(); if (still) frame(); });
-  // Stop animating while the tab is hidden to save battery/CPU.
   document.addEventListener("visibilitychange", function () {
     if (still) return;
     if (document.hidden) { cancelAnimationFrame(raf); } else { raf = requestAnimationFrame(frame); }
