@@ -1,9 +1,14 @@
-import os, sys, tempfile, unittest
+import os
+import sys
+import tempfile
+import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-import config, tempfile as _tf
-config.JOBLOG_DIR = _tf.mkdtemp()
-from e2_persistence import AssignmentRejected, BadState, GpuBusy, Repository
+import config  # noqa: E402
+
+config.JOBLOG_DIR = tempfile.mkdtemp()
+
+from e2_persistence import AssignmentRejected, BadState, GpuBusy, Repository  # noqa: E402
 
 
 class E2Tests(unittest.TestCase):
@@ -72,6 +77,14 @@ class E2Tests(unittest.TestCase):
         self.assertEqual(self.repo.get_job(self.job)["state"], "queued")
         self.assertEqual(self.repo.check_consistency(), [])
 
+    def test_requeue_clears_stale_stop_request(self):
+        # a Stop flag from the lost run must not kill the job again once it is re-assigned
+        self.repo.commit_assignment(self.job, self.gpu, 10, 70, "x")
+        self.repo.cancel_job(self.job)
+        self.assertEqual(self.repo.get_job(self.job)["stop_requested"], 1)
+        self.assertTrue(self.repo.requeue_job(self.job, "provider went offline"))
+        self.assertEqual(self.repo.get_job(self.job)["stop_requested"], 0)
+
     def test_database_rejects_invalid_values(self):
         with self.assertRaises(ValueError):
             self.repo.submit_job(self.uid, "matmul", 4, 1, 9)           # priority 9
@@ -88,10 +101,6 @@ class E2Tests(unittest.TestCase):
     def test_consistency_check_detects_damage(self):
         self.repo.conn.execute("UPDATE job SET state='running' WHERE job_id=?", (self.job,))   # running, no assignment
         self.assertTrue(any("HC3" in p for p in self.repo.check_consistency()))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class V3Tests(unittest.TestCase):
@@ -134,10 +143,12 @@ class V3Tests(unittest.TestCase):
         self.repo.term_browser_seen(j, now=100)
         self.assertTrue(self.repo.term_active(j, now=105))
         self.assertFalse(self.repo.term_active(j, now=120))
-        self.repo.term_send(j, "ls\n"); self.repo.term_send(j, "pwd\n")
+        self.repo.term_send(j, "ls\n")
+        self.repo.term_send(j, "pwd\n")
         self.assertEqual(self.repo.term_take_input(j), ["ls\n", "pwd\n"])
         self.assertEqual(self.repo.term_take_input(j), [])                       # delivered once only
-        self.repo.term_append_output(j, "a\n"); self.repo.term_append_output(j, "b\n")
+        self.repo.term_append_output(j, "a\n")
+        self.repo.term_append_output(j, "b\n")
         text, last = self.repo.term_read_output(j, 0)
         self.assertEqual(text, "a\nb\n")
         self.assertEqual(self.repo.term_read_output(j, last), ("", last))
@@ -154,3 +165,7 @@ class V3Tests(unittest.TestCase):
         self.repo.term_append_output(j, "hi")
         self.repo.complete_job(j, "finished")
         self.assertEqual(self.repo.term_read_output(j, 0)[0], "")
+
+
+if __name__ == "__main__":
+    unittest.main()
