@@ -1,13 +1,14 @@
-"""E2 Persistence & Transaction Engine (package).
+"""E2: persistence. The only package that touches the SQLite database; other engines import from here.
 
-Only this engine touches the SQLite database. Other engines import from here:
-    Repository         - all reads/writes (see repository.py for the full description)
-    AssignmentRejected - commit_assignment() refused: a hard constraint (HC1-HC7) would be broken
-    GpuBusy            - tried to remove a GPU that has a running job
-    NotFound, BadState - unknown id / operation not allowed in the job's current state
-    valid_script_path, valid_file_path - helpers that validate user-supplied file paths
-Other files: db.py (connection + schema migration), schema.sql (tables), seed.py (demo users).
+Repository does all reads and writes. The exceptions are AssignmentRejected (a hard constraint would break),
+GpuBusy, NotFound and BadState. valid_script_path / valid_file_path check user-supplied paths.
 """
-# Re-export the public names so callers can write `from e2_persistence import Repository`.
-# (noqa: F401 tells the linter these imports are intentionally 'unused' in this file.)
-from .repository import Repository, AssignmentRejected, GpuBusy, NotFound, BadState, valid_script_path, valid_file_path  # noqa: F401
+from .repository import (  # noqa: F401
+    AssignmentRejected,
+    BadState,
+    GpuBusy,
+    NotFound,
+    Repository,
+    valid_file_path,
+    valid_script_path,
+)
