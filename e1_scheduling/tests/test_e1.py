@@ -1,16 +1,29 @@
-import os, sys, tempfile, unittest
+import os
+import sys
+import tempfile
+import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-import config, tempfile as _tf
-config.JOBLOG_DIR = _tf.mkdtemp()
-from e1_scheduling.heap_queue import JobQueue
-from e1_scheduling.scheduler import run_pass
-from e1_scheduling.selection import (REASON_NO_MEMORY, REASON_NONE_FREE, filter_gpus, select_gpu)
-from e2_persistence import Repository
+import config  # noqa: E402
+
+config.JOBLOG_DIR = tempfile.mkdtemp()
+
+from e1_scheduling.heap_queue import JobQueue  # noqa: E402
+from e1_scheduling.scheduler import run_pass  # noqa: E402
+from e1_scheduling.selection import (  # noqa: E402
+    REASON_NO_MEMORY,
+    REASON_NO_PROVIDER,
+    REASON_NO_SCRIPTS,
+    REASON_NONE_FREE,
+    filter_gpus,
+    select_gpu,
+)
+from e2_persistence import AssignmentRejected, Repository  # noqa: E402
 
 
 def gpu(i, mem=8.0, typ="A", busy=False, free_since=0.0):
-    return {"gpu_id": i, "gpu_type": typ, "memory_gb": mem, "current_job_id": 99 if busy else None, "free_since": free_since}
+    return {"gpu_id": i, "gpu_type": typ, "memory_gb": mem,
+            "current_job_id": 99 if busy else None, "free_since": free_since}
 
 
 class SelectionTests(unittest.TestCase):
@@ -40,10 +53,11 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual((d.gpu_id, d.rule), (2, "SP2 idle time"))
 
     def test_sp3_used_only_when_sp2_ties(self):
-        d = select_gpu({"memory_gb": 4, "pref_gpu_type": "B"}, [gpu(1, typ="A", free_since=50), gpu(2, typ="B", free_since=50)], 100)
+        job = {"memory_gb": 4, "pref_gpu_type": "B"}
+        d = select_gpu(job, [gpu(1, typ="A", free_since=50), gpu(2, typ="B", free_since=50)], 100)
         self.assertEqual((d.gpu_id, d.rule), (2, "SP3 GPU-type continuity"))
-        # a better SP2 value beats SP3 (ranked, not blended - FR8)
-        d = select_gpu({"memory_gb": 4, "pref_gpu_type": "B"}, [gpu(1, typ="A", free_since=99), gpu(2, typ="B", free_since=10)], 100)
+        # a better SP2 value beats SP3: the order is ranked, not blended (FR8)
+        d = select_gpu(job, [gpu(1, typ="A", free_since=99), gpu(2, typ="B", free_since=10)], 100)
         self.assertEqual(d.gpu_id, 1)
 
     def test_single_candidate_rule(self):
@@ -88,13 +102,12 @@ class PassTests(unittest.TestCase):
             self.repo.add_gpu(f"T{i}", "A" if i % 2 else "B", m, is_simulated=1, now=0)
         for k in range(20):
             self.job(mem=[2, 6, 10, 20, 30, 40][k % 6], prio=1 + k % 5, t=k, dur=1)
-        done, now = set(), 100.0
-        for step in range(60):
+        now = 100.0
+        for _ in range(60):
             run_pass(self.repo, now=now)
             self.assertEqual(self.repo.check_consistency(), [])           # automatic post-run check (NFR9)
             for a in self.repo.running_assignments():
                 self.repo.complete_job(a["job_id"], "ok", now=now)
-                done.add(a["job_id"])
             now += 60
         states = [j["state"] for j in self.repo.list_jobs()]
         self.assertEqual(states.count("completed") + states.count("held"), 20)
@@ -103,10 +116,6 @@ class PassTests(unittest.TestCase):
         for j in self.repo.list_jobs():
             if j["state"] == "held":
                 self.assertEqual(j["held_reason"], REASON_NO_MEMORY)
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class V2Tests(unittest.TestCase):
@@ -127,7 +136,6 @@ class V2Tests(unittest.TestCase):
         return self.repo.get_job(job_id)["held_reason"]
 
     def test_unapproved_or_offline_provider_is_never_used(self):
-        from e1_scheduling.selection import REASON_NO_PROVIDER
         j = self.repo.submit_job(self.user, "matmul", 2, 5, 3)
         run_pass(self.repo)                                   # not approved
         self.assertEqual(self.reason(j), REASON_NO_PROVIDER)
@@ -139,8 +147,8 @@ class V2Tests(unittest.TestCase):
         self.assertEqual(self.repo.get_job(j)["state"], "running")
 
     def test_script_job_needs_script_mode(self):
-        from e1_scheduling.selection import REASON_NO_SCRIPTS
-        self.repo.set_provider_approved(self.pid, 1); self.repo.touch_provider(self.pid)
+        self.repo.set_provider_approved(self.pid, 1)
+        self.repo.touch_provider(self.pid)
         j = self.repo.submit_job(self.user, None, 2, 5, 3, kind="script", script_path="p/train.py")
         run_pass(self.repo)
         self.assertEqual(self.reason(j), REASON_NO_SCRIPTS)
@@ -149,7 +157,8 @@ class V2Tests(unittest.TestCase):
         self.assertEqual(self.repo.get_job(j)["state"], "running")
 
     def test_priority_order_between_simultaneous_users(self):
-        self.repo.set_provider_approved(self.pid, 1); self.repo.touch_provider(self.pid)
+        self.repo.set_provider_approved(self.pid, 1)
+        self.repo.touch_provider(self.pid)
         low = self.repo.submit_job(self.user, "matmul", 2, 5, 1, now=1)
         high = self.repo.submit_job(self.owner, "matmul", 2, 5, 5, now=2)
         run_pass(self.repo)
@@ -157,10 +166,14 @@ class V2Tests(unittest.TestCase):
         self.assertEqual(self.repo.get_job(low)["state"], "held")
 
     def test_commit_rechecks_hc4_even_if_scheduler_is_bypassed(self):
-        from e2_persistence import AssignmentRejected
-        self.repo.set_provider_approved(self.pid, 1); self.repo.touch_provider(self.pid)
+        self.repo.set_provider_approved(self.pid, 1)
+        self.repo.touch_provider(self.pid)
         j = self.repo.submit_job(self.user, None, 2, 5, 3, kind="script", script_path="p/a.py")
         g = self.repo.list_active_gpus()[0]["gpu_id"]
         with self.assertRaises(AssignmentRejected):
             self.repo.commit_assignment(j, g, 0, 60, "x")
         self.assertEqual(self.repo.check_consistency(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

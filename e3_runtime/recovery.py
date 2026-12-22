@@ -1,33 +1,27 @@
-"""E3: process helpers and the post-restart consistency check.
+"""Process helpers and the post-restart consistency check for E3.
 
-The database already guarantees that a transaction cut off by a crash is never half-stored
-(E2 / NFR1). Job processes now live on the provider laptops, so crash handling is split:
-  * server restart  -> nothing to do for running jobs; agents keep running them and keep reporting.
-  * agent restart   -> the agent kills job processes left from its previous run (agent.kill_orphans);
-                       the server sees they are no longer reported and re-queues them (provider_monitor).
-  * provider lost   -> the watchdog re-queues its running jobs after PROVIDER_OFFLINE_S.
+Crash handling is split by who died: after a server restart nothing is done for running jobs (agents keep
+going), after an agent restart the agent kills its leftovers (agent.kill_orphans) and the server re-queues
+them, and a lost provider is handled by the watchdog after PROVIDER_OFFLINE_S.
 """
+import contextlib
+
 import psutil
 
 
 def kill_tree(proc):
-    """Force-kill a process and its children (the closest Windows equivalent of kill -9)."""
+    """Force-kill a process and all its children."""
+    # Collect the children first; once the parent is dead we can no longer find them.
     try:
-        # List children first: once the parent dies we could no longer find them.
         kids = proc.children(recursive=True)
     except psutil.Error:
         kids = []
-    # Kill children, then the parent. A process that already exited raises psutil.Error; ignore it.
     for p in kids + [proc]:
-        try:
+        # Already-exited processes raise psutil.Error, which is fine here.
+        with contextlib.suppress(psutil.Error):
             p.kill()
-        except psutil.Error:
-            pass
 
 
 def verify(repo):
-    """Consistency check after any restart (NFR2-NFR4). Empty list = consistent.
-
-    The supervisor runs this at startup and before each child restart, e.g. to find a job marked running
-    with no assignment. The real checks live in E2's Repository.check_consistency()."""
+    """Consistency check run after any restart (NFR2-NFR4). An empty list means all is well."""
     return repo.check_consistency()
