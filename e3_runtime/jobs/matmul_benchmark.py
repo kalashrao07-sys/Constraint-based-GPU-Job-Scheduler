@@ -1,9 +1,8 @@
 """Workload 1: matrix multiplication benchmark.
-Allocates three n x n float32 matrices that together fill the declared memory (minus CUDA overhead),
-multiplies them repeatedly until the deadline, and reports the achieved GFLOPS.
-Output: one info line, then "RESULT {...json...}" with n, iterations and gflops, which the agent shows as the
-finished note. GFLOPS = billions of floating point operations per second (higher = faster GPU).
-Uses PyTorch (CUDA). With --device cpu and no PyTorch it falls back to NumPy (development only)."""
+
+Fills the declared memory with three n x n float32 matrices, multiplies until the deadline and prints a
+"RESULT {json}" line (n, iterations, gflops). Needs PyTorch; with --device cpu it falls back to NumPy.
+"""
 import argparse
 import json
 import math
@@ -19,44 +18,41 @@ def main():
     ap.add_argument("--device", choices=["cuda", "cpu"], default="cuda")
     a = ap.parse_args()
 
-    # Memory we may use = declared memory minus CUDA's own overhead, converted from GB to bytes.
-    usable = max(0.05, a.memory_gb - a.overhead_gb) * 1024 ** 3
-    # Matrix side n: three n*n float32 matrices need 3*4*n^2 bytes = 12*n^2, so n = sqrt(usable/12).
-    n = int(math.sqrt(usable / 12.0))                  # 3 matrices * 4 bytes
-    # Clamp: at least 64, at most 8192 on GPU (1024 on CPU) so a CPU test finishes quickly.
+    usable = max(0.05, a.memory_gb - a.overhead_gb) * 1024 ** 3  # bytes left after CUDA's own overhead
+    # three n*n float32 matrices take 3 * 4 * n^2 bytes
+    n = int(math.sqrt(usable / 12.0))
+    # the CPU cap keeps a CPU test short
     n = max(64, min(n, 8192 if a.device == "cuda" else 1024))
 
     try:
         import torch
     except ImportError:
-        # PyTorch missing: use the NumPy fallback below.
         torch = None
 
     if torch is not None:
         dev = "cuda" if a.device == "cuda" else "cpu"
         if dev == "cuda" and not torch.cuda.is_available():
             print("ERROR: CUDA is not available to PyTorch", flush=True)
-            # Exit code 3 = CUDA unavailable (the agent shows 'failed (exit code 3)' with the ERROR line).
+            # exit code 3 = CUDA unavailable, 4 = any other failure; the agent shows the ERROR line
             sys.exit(3)
         try:
-            # A, B: random inputs; C: preallocated output so repeated multiplies do not allocate new
-            # memory.
+            # C is preallocated so the loop doesn't allocate on every multiply
             A = torch.rand(n, n, device=dev)
             B = torch.rand(n, n, device=dev)
             C = torch.empty(n, n, device=dev)
-            # GPU calls are asynchronous; synchronize waits until they finish so the timing is honest.
+            # CUDA calls are asynchronous; without a sync the timing would be wrong
             sync = torch.cuda.synchronize if dev == "cuda" else (lambda: None)
-            print(f"matmul n={n} on {dev} ({torch.cuda.get_device_name(0) if dev == 'cuda' else 'cpu'})", flush=True)
+            device_name = torch.cuda.get_device_name(0) if dev == "cuda" else "cpu"
+            print(f"matmul n={n} on {dev} ({device_name})", flush=True)
             iters, t0 = 0, time.time()
             while time.time() < a.deadline_epoch:
-                # Do 5 multiplications per round, then synchronize once. Loop runs until the declared end
-                # time.
+                # five multiplies per sync keeps the deadline check cheap
                 for _ in range(5):
                     torch.matmul(A, B, out=C)
                 sync()
                 iters += 5
             elapsed = max(1e-9, time.time() - t0)
-        except Exception as e:                         # includes CUDA out-of-memory
+        except Exception as e:  # includes CUDA out-of-memory
             print(f"ERROR: {type(e).__name__}: {e}", flush=True)
             sys.exit(4)
     else:
@@ -70,9 +66,10 @@ def main():
             iters += 1
         elapsed = max(1e-9, time.time() - t0)
 
-    # One n*n matmul = 2*n^3 operations (n multiplies + n adds per output cell).
+    # one matmul is 2 * n^3 operations (a multiply and an add per term)
     gflops = 2.0 * n ** 3 * iters / elapsed / 1e9
-    print("RESULT " + json.dumps({"workload": "matmul", "n": n, "iterations": iters, "gflops": round(gflops, 1)}), flush=True)
+    result = {"workload": "matmul", "n": n, "iterations": iters, "gflops": round(gflops, 1)}
+    print("RESULT " + json.dumps(result), flush=True)
 
 
 if __name__ == "__main__":

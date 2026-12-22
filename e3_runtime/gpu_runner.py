@@ -1,14 +1,9 @@
-"""E3: GPU discovery and the job runner.
+"""Local job runner (single-machine mode): runs committed jobs, enforces durations, records GPU stats.
 
-Run as its own process (started and restarted by the supervisor):  python -m e3_runtime.gpu_runner
-It starts jobs whose assignment E1 has committed, watches them, enforces the declared duration
-(a job is force-killed KILL_GRACE_S after its end time), frees the GPU when a job ends, and writes
-live GPU memory / utilisation into E2 for the pool page.
-
-Safety: only the two whitelisted scripts in e3_runtime/jobs can ever run, and the only arguments
-passed are numbers produced by the validated database record. No user text reaches a command line.
+    python -m e3_runtime.gpu_runner
+Only the whitelisted scripts in e3_runtime/jobs can run, and they only get numbers from the database record.
 """
-import json
+import contextlib
 import os
 import subprocess
 import sys
@@ -20,16 +15,17 @@ import config
 from e2_persistence import Repository
 
 from . import recovery
+from .agent import summarise as _summarise
 
 JOBS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jobs")
-JOB_SCRIPTS = {                                   # the whitelist
+JOB_SCRIPTS = {  # whitelist
     "matmul": os.path.join(JOBS_DIR, "matmul_benchmark.py"),
     "train": os.path.join(JOBS_DIR, "mlp_training.py"),
 }
 
 
-# ---------------------------------------------------------------------- GPU discovery
 def _smi(query):
+    """Rows of `nvidia-smi --query-gpu=<query>` as lists of strings."""
     try:
         out = subprocess.run(["nvidia-smi", f"--query-gpu={query}", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=15, check=True).stdout
@@ -67,7 +63,6 @@ def read_stats():
         return {}
 
 
-# ---------------------------------------------------------------------- running jobs
 def build_command(a):
     """Command for an assignment. Whitelisted script + numbers only."""
     script = JOB_SCRIPTS[a["template"]]
@@ -78,33 +73,11 @@ def build_command(a):
             "--device", "cpu" if config.GPU_MODE == "dev" else "cuda"]
 
 
-def _summarise(log_path, rc):
-    last, result = "", None
-    try:
-        with open(log_path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith("RESULT "):
-                    result = line[7:]
-                elif line:
-                    last = line
-    except OSError:
-        pass
-    if rc == 0 and result:
-        try:
-            r = json.loads(result)
-            return "finished: " + ", ".join(f"{k}={v}" for k, v in r.items())
-        except ValueError:
-            return "finished: " + result
-    if rc == 0:
-        return "finished"
-    return f"failed (exit code {rc}): {last[:200]}" if last else f"failed (exit code {rc})"
-
-
 class Runner:
+    """Starts and watches the jobs of this machine."""
     def __init__(self, repo):
         self.repo = repo
-        self.live = {}                                  # assignment_id -> dict(proc, job_id, end, log)
+        self.live = {}  # assignment_id -> dict(proc, popen, job_id, end, log)
 
     def launch(self, a):
         config.ensure_dirs()
@@ -117,7 +90,7 @@ class Runner:
             with open(log_path, "w", encoding="utf-8") as logf:
                 p = subprocess.Popen(build_command(a), stdout=logf, stderr=subprocess.STDOUT,
                                      cwd=config.BASE_DIR, env=env, creationflags=flags)
-        except Exception as e:                           # could not even start: release the GPU
+        except Exception as e:  # could not even start: release the GPU
             self.repo.complete_job(a["job_id"], f"failed to start: {e}")
             print(f"[E3] job {a['job_id']} failed to start: {e}", flush=True)
             return
@@ -127,12 +100,14 @@ class Runner:
         print(f"[E3] job {a['job_id']} started (pid {p.pid})", flush=True)
 
     def adopt(self, assignment, proc):
+        """Take over a job process found running after a restart (we have no Popen handle for it)."""
         self.live[assignment["assignment_id"]] = {
             "proc": proc, "popen": None, "job_id": assignment["job_id"], "end": assignment["end_time"],
             "log": os.path.join(config.LOG_DIR, f"job_{assignment['job_id']}.log")}
         print(f"[E3] adopted running job {assignment['job_id']} (pid {proc.pid}) after restart", flush=True)
 
     def poll(self, now=None):
+        """Finish jobs that ended and kill the ones that ran past their end time plus grace."""
         now = time.time() if now is None else now
         for aid in list(self.live):
             e = self.live[aid]
@@ -140,20 +115,22 @@ class Runner:
             if rc is None and now > e["end"] + config.KILL_GRACE_S:
                 recovery.kill_tree(e["proc"])
                 if e["popen"] is not None:
-                    try:
-                        e["popen"].wait(timeout=5)          # reap the killed process
-                    except subprocess.TimeoutExpired:
-                        pass
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        e["popen"].wait(timeout=5)  # reap the killed process
                 note, rc = "stopped: exceeded the declared duration", "killed"
             elif rc is None:
                 continue
             else:
-                note = _summarise(e["log"], rc) if e["popen"] is not None else "finished (adopted after restart)"
+                if e["popen"] is not None:
+                    note = _summarise(e["log"], rc)
+                else:
+                    note = "finished (adopted after restart)"
             self.repo.complete_job(e["job_id"], note)
             print(f"[E3] job {e['job_id']} {note}", flush=True)
             del self.live[aid]
 
     def step(self):
+        """Launch what E1 committed, then check the running jobs."""
         for a in self.repo.unlaunched_assignments():
             self.launch(a)
         self.poll()
@@ -174,7 +151,7 @@ def main():
     while True:
         try:
             runner.step()
-            if time.time() - last_stats >= 2.0:
+            if time.time() - last_stats >= 2.0:  # GPU stats every 2 s are enough for the pool page
                 last_stats = time.time()
                 gpu_by_index = {g["device_index"]: g["gpu_id"] for g in repo.list_all_gpus()
                                 if not g["is_simulated"]}
