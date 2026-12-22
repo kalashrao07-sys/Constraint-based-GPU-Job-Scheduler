@@ -1,4 +1,4 @@
-/* SpareGPU theme: deep teal + amber, mint-grey page. Loaded after style.css; only overrides variables and a few components. */
+/* SpareGPU theme, loaded after style.css: new colour variables and a few component tweaks. */
 :root{--navy:#0b1f1e;--navy-2:#123533;--page:#f2f7f6;--ink:#0b1f1e;--muted:#5b716f;--line:#dbe7e5;
   --green:#0f766e;--green-soft:#d9f2ee;--green-btn:#0f766e;--blue:#0f766e;--blue-soft:#d9f2ee;--peach:#e6f5f2;--orange:#0f766e;--amber:#f59e0b;--amber-soft:#fff1d1}
 .btn-green:hover{background:#0b5f59}
