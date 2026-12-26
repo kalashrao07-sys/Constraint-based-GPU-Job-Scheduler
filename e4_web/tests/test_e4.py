@@ -1,10 +1,12 @@
 import os, sys, tempfile, unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-import config, tempfile as _tf
-config.JOBLOG_DIR = _tf.mkdtemp()
+import config
+
+config.JOBLOG_DIR = tempfile.mkdtemp()
 from e2_persistence import Repository
 from e4_web import auth, create_app
+from e4_web.app import _secret_key
 
 
 class E4Tests(unittest.TestCase):
@@ -31,7 +33,13 @@ class E4Tests(unittest.TestCase):
             self.assertEqual(r.status_code, 200)
         return c
 
-    GOOD = {"project_name": "demo", "template": "matmul", "memory_gb": 1, "duration_min": 1, "priority": 3}
+    GOOD = {
+        "project_name": "demo",
+        "template": "matmul",
+        "memory_gb": 1,
+        "duration_min": 1,
+        "priority": 3,
+    }
 
     def test_login_required(self):
         c = self.app.test_client()
@@ -41,8 +49,12 @@ class E4Tests(unittest.TestCase):
     def test_wrong_password_and_lockout(self):
         c = self.app.test_client()
         for _ in range(5):
-            self.assertEqual(c.post("/login", json={"username": "alice", "password": "x"}).status_code, 401)
-        self.assertEqual(c.post("/login", json={"username": "alice", "password": "pw-alice"}).status_code, 429)
+            self.assertEqual(
+                c.post("/login", json={"username": "alice", "password": "x"}).status_code, 401
+            )
+        self.assertEqual(
+            c.post("/login", json={"username": "alice", "password": "pw-alice"}).status_code, 429
+        )
 
     def test_valid_submission_fr1(self):
         r = self.client("alice").post("/jobs", json=self.GOOD)
@@ -51,11 +63,20 @@ class E4Tests(unittest.TestCase):
 
     def test_invalid_input_rejected_and_never_stored_fr3(self):
         c = self.client("alice")
-        bad = [dict(self.GOOD, priority=9), dict(self.GOOD, priority=0), dict(self.GOOD, priority=2.5),
-               dict(self.GOOD, memory_gb=0), dict(self.GOOD, memory_gb=-1), dict(self.GOOD, memory_gb="abc"),
-               dict(self.GOOD, duration_min=0), dict(self.GOOD, duration_min=10 ** 6),
-               dict(self.GOOD, template="rm -rf /"), dict(self.GOOD, deadline="tomorrow-ish"),
-               {"template": "matmul"}, dict(self.GOOD, memory_gb=float("nan"))]
+        bad = [
+            dict(self.GOOD, priority=9),
+            dict(self.GOOD, priority=0),
+            dict(self.GOOD, priority=2.5),
+            dict(self.GOOD, memory_gb=0),
+            dict(self.GOOD, memory_gb=-1),
+            dict(self.GOOD, memory_gb="abc"),
+            dict(self.GOOD, duration_min=0),
+            dict(self.GOOD, duration_min=10**6),
+            dict(self.GOOD, template="rm -rf /"),
+            dict(self.GOOD, deadline="tomorrow-ish"),
+            {"template": "matmul"},
+            dict(self.GOOD, memory_gb=float("nan")),
+        ]
         for payload in bad:
             r = c.post("/jobs", json=payload)
             self.assertEqual(r.status_code, 400, payload)
@@ -79,7 +100,9 @@ class E4Tests(unittest.TestCase):
         c = self.client("alice")
         self.assertEqual(c.get("/admin").status_code, 403)
         self.assertEqual(c.get("/admin/held").status_code, 403)
-        self.assertEqual(c.post("/admin/gpus", json={"name": "x", "gpu_type": "y", "memory_gb": 8}).status_code, 403)
+        self.assertEqual(
+            c.post("/admin/gpus", json={"name": "x", "gpu_type": "y", "memory_gb": 8}).status_code, 403
+        )
         self.assertEqual(c.post(f"/admin/gpus/{self.gpu}/remove", json={}).status_code, 403)
         self.assertEqual(self.client("root").get("/admin").status_code, 200)
 
@@ -94,7 +117,9 @@ class E4Tests(unittest.TestCase):
         r = self.client("root").post(f"/admin/gpus/{self.gpu}/remove", json={})
         self.assertEqual(r.status_code, 409)
         self.repo.complete_job(jid, "done")
-        self.assertEqual(self.client("root").post(f"/admin/gpus/{self.gpu}/remove", json={}).status_code, 200)
+        self.assertEqual(
+            self.client("root").post(f"/admin/gpus/{self.gpu}/remove", json={}).status_code, 200
+        )
 
     def test_pool_hides_other_users_names(self):
         jid = self.client("alice").post("/jobs", json=self.GOOD).get_json()["job_id"]
@@ -109,7 +134,16 @@ class E4Tests(unittest.TestCase):
 
     def test_form_post_without_csrf_token_is_rejected(self):
         c = self.client("alice")
-        r = c.post("/jobs", data={"project_name": "demo", "template": "matmul", "memory_gb": "1", "duration_min": "1", "priority": "3"})
+        r = c.post(
+            "/jobs",
+            data={
+                "project_name": "demo",
+                "template": "matmul",
+                "memory_gb": "1",
+                "duration_min": "1",
+                "priority": "3",
+            },
+        )
         self.assertEqual(r.status_code, 400)
 
     def test_form_post_with_token_works_and_pages_render(self):
@@ -118,23 +152,45 @@ class E4Tests(unittest.TestCase):
         token = page.split('name="csrf_token" value="')[1].split('"')[0]
         r = c.post("/login", data={"username": "alice", "password": "pw-alice", "csrf_token": token})
         self.assertEqual(r.status_code, 302)
-        token = c.get("/jobs/new").get_data(as_text=True).split('name="csrf_token" value="')[1].split('"')[0]
-        r = c.post("/jobs", data={"project_name": "demo", "template": "train", "memory_gb": "1", "duration_min": "0.5", "priority": "2",
-                                  "csrf_token": token})
+        token = (
+            c.get("/jobs/new").get_data(as_text=True).split('name="csrf_token" value="')[1].split('"')[0]
+        )
+        r = c.post(
+            "/jobs",
+            data={
+                "project_name": "demo",
+                "template": "train",
+                "memory_gb": "1",
+                "duration_min": "0.5",
+                "priority": "2",
+                "csrf_token": token,
+            },
+        )
         self.assertEqual(r.status_code, 302)
         for path in ("/jobs", "/pool", r.headers["Location"]):
             self.assertEqual(c.get(path).status_code, 200, path)
+
     def test_provider_registration_by_admin_only_and_auto_approved(self):
-        self.assertEqual(self.client("alice").post("/providers", json={"name": "alice-pc"}).status_code, 404)   # students never register GPUs
+        self.assertEqual(
+            self.client("alice").post("/providers", json={"name": "alice-pc"}).status_code, 404
+        )  # students never register GPUs
         r = self.client("root").post("/providers", json={"name": "lab-node"})
         self.assertEqual(r.status_code, 201)
         tok, pid = r.get_json()["token"], r.get_json()["provider_id"]
         self.assertTrue(self.repo.get_provider(pid)["approved"])
-        self.assertEqual(self.client("root").post("/providers", json={"name": "lab-node"}).status_code, 409)
-        self.assertEqual(self.client("root").post("/providers", json={"name": "bad;name"}).status_code, 400)
-        self.assertEqual(self.client("alice").post(f"/providers/{pid}/approve", json={"approved": 0}).status_code, 403)
-        self.assertEqual(self.client("root").post(f"/providers/{pid}/approve", json={"approved": 0}).status_code, 200)
-        self.assertNotIn(tok, str(self.repo.get_provider(pid)))            # only a hash is stored
+        self.assertEqual(
+            self.client("root").post("/providers", json={"name": "lab-node"}).status_code, 409
+        )
+        self.assertEqual(
+            self.client("root").post("/providers", json={"name": "bad;name"}).status_code, 400
+        )
+        self.assertEqual(
+            self.client("alice").post(f"/providers/{pid}/approve", json={"approved": 0}).status_code, 403
+        )
+        self.assertEqual(
+            self.client("root").post(f"/providers/{pid}/approve", json={"approved": 0}).status_code, 200
+        )
+        self.assertNotIn(tok, str(self.repo.get_provider(pid)))  # only a hash is stored
         self.assertEqual(self.client("root").get("/providers").status_code, 200)
 
     def test_script_job_validation_and_live_log_access(self):
@@ -142,27 +198,40 @@ class E4Tests(unittest.TestCase):
         bad = dict(self.GOOD, kind="script", script_path="../x.py")
         self.assertEqual(c.post("/jobs", json=bad).status_code, 400)
         ok = dict(self.GOOD, kind="script", script_path="proj/train.py", framework="PyTorch")
-        self.assertEqual(c.post("/jobs", json=ok).status_code, 400)             # file not saved in the editor yet
-        self.assertEqual(c.put("/api/files", json={"path": "proj/train.py", "content": "print(1)"}).status_code, 200)
+        self.assertEqual(c.post("/jobs", json=ok).status_code, 400)  # file not saved in the editor yet
+        self.assertEqual(
+            c.put("/api/files", json={"path": "proj/train.py", "content": "print(1)"}).status_code, 200
+        )
         jid = c.post("/jobs", json=ok).get_json()["job_id"]
         self.repo.append_log(jid, "epoch 1\n")
         d = c.get(f"/jobs/{jid}/log?offset=0").get_json()
         self.assertEqual((d["text"], d["offset"]), ("epoch 1\n", 8))
         self.assertEqual(c.get(f"/jobs/{jid}/log?offset=8").get_json()["text"], "")
-        self.assertEqual(self.client("bob").get(f"/jobs/{jid}/log").status_code, 404)   # own logs only
+        self.assertEqual(self.client("bob").get(f"/jobs/{jid}/log").status_code, 404)  # own logs only
+
     def test_editor_file_api_is_private_validated_and_exportable(self):
         import io, zipfile
+
         a, b = self.client("alice"), self.client("bob")
-        self.assertEqual(a.put("/api/files", json={"path": "p/a.py", "content": "x=1\n"}).status_code, 200)
-        self.assertEqual(a.put("/api/files", json={"path": "../evil.py", "content": "x"}).status_code, 400)
+        self.assertEqual(
+            a.put("/api/files", json={"path": "p/a.py", "content": "x=1\n"}).status_code, 200
+        )
+        self.assertEqual(
+            a.put("/api/files", json={"path": "../evil.py", "content": "x"}).status_code, 400
+        )
         self.assertEqual(a.put("/api/files", json={"path": "p/b.py"}).status_code, 400)
-        self.assertEqual(b.get("/api/files?path=p/a.py").status_code, 404)           # bob cannot read alice's file
+        self.assertEqual(
+            b.get("/api/files?path=p/a.py").status_code, 404
+        )  # bob cannot read alice's file
         self.assertEqual(b.get("/api/files").get_json()["files"], [])
         self.assertEqual(self.app.test_client().get("/api/files").status_code, 302)
         z = zipfile.ZipFile(io.BytesIO(a.get("/api/files/backup.zip").data))
         self.assertEqual(z.read("p/a.py"), b"x=1\n")
         self.assertEqual(a.delete("/api/files", json={"path": "p/a.py"}).status_code, 200)
-        self.assertEqual(self.app.test_client().put("/api/files", json={"path": "x.py", "content": ""}).status_code, 401)
+        self.assertEqual(
+            self.app.test_client().put("/api/files", json={"path": "x.py", "content": ""}).status_code,
+            401,
+        )
         # a form post (cross-site style) cannot write files
         self.assertEqual(a.put("/api/files", data={"path": "x.py", "content": "x"}).status_code, 400)
 
@@ -170,13 +239,25 @@ class E4Tests(unittest.TestCase):
         a, b = self.client("alice"), self.client("bob")
         owner = self.repo.verify_login("root", "pw-root")["user_id"]
         pid, _ = self.repo.create_provider(owner, "box", accepts_scripts=1)
-        self.repo.set_provider_approved(pid, 1); self.repo.touch_provider(pid)
-        pgpu = self.repo.sync_provider_gpus(pid, [dict(device_index=0, name="G", gpu_type="G", memory_gb=4)])[0]
-        jid = a.post("/jobs", json={"project_name": "p", "kind": "session", "memory_gb": 1, "duration_min": 1, "priority": 3}).get_json()["job_id"]
-        self.assertEqual(a.get(f"/jobs/{jid}/term").status_code, 409)               # not running yet
+        self.repo.set_provider_approved(pid, 1)
+        self.repo.touch_provider(pid)
+        pgpu = self.repo.sync_provider_gpus(
+            pid, [dict(device_index=0, name="G", gpu_type="G", memory_gb=4)]
+        )[0]
+        jid = a.post(
+            "/jobs",
+            json={
+                "project_name": "p",
+                "kind": "session",
+                "memory_gb": 1,
+                "duration_min": 1,
+                "priority": 3,
+            },
+        ).get_json()["job_id"]
+        self.assertEqual(a.get(f"/jobs/{jid}/term").status_code, 409)  # not running yet
         self.repo.commit_assignment(jid, pgpu, 0, 100, "x")
-        self.assertEqual(b.get(f"/jobs/{jid}/term").status_code, 404)               # other user
-        self.assertEqual(self.client("root").get(f"/jobs/{jid}/term").status_code, 404)   # not even admin
+        self.assertEqual(b.get(f"/jobs/{jid}/term").status_code, 404)  # other user
+        self.assertEqual(self.client("root").get(f"/jobs/{jid}/term").status_code, 404)  # not even admin
         self.assertEqual(a.get(f"/jobs/{jid}/term").status_code, 200)
         self.assertEqual(a.post(f"/jobs/{jid}/term", json={"data": "ls\n"}).status_code, 200)
         self.assertEqual(a.post(f"/jobs/{jid}/term", json={"data": "x" * 5000}).status_code, 400)
@@ -186,7 +267,7 @@ class E4Tests(unittest.TestCase):
     def test_stop_and_cancel(self):
         a, b = self.client("alice"), self.client("bob")
         jid = a.post("/jobs", json=self.GOOD).get_json()["job_id"]
-        self.assertEqual(b.post(f"/jobs/{jid}/stop", json={}).status_code, 404)     # not bob's job
+        self.assertEqual(b.post(f"/jobs/{jid}/stop", json={}).status_code, 404)  # not bob's job
         self.assertEqual(a.post(f"/jobs/{jid}/stop", json={}).get_json()["result"], "cancelled")
         self.assertEqual(self.repo.get_job(jid)["state"], "completed")
         j2 = a.post("/jobs", json=self.GOOD).get_json()["job_id"]
@@ -195,41 +276,74 @@ class E4Tests(unittest.TestCase):
         self.assertEqual(self.repo.get_job(j2)["stop_requested"], 1)
 
     def test_connect_page_renders(self):
-        self.assertEqual(self.client("alice").get("/connect").status_code, 404)    # admin-only in the college portal
+        self.assertEqual(
+            self.client("alice").get("/connect").status_code, 404
+        )  # admin-only in the college portal
         self.assertEqual(self.client("root").get("/connect").status_code, 200)
         self.assertEqual(self.client("alice").get("/editor").status_code, 200)
 
     def test_new_admin_pages_render_and_are_admin_only(self):
         for path in ("/admin", "/admin/requests", "/admin/fleet", "/admin/devices"):
             self.assertEqual(self.client("alice").get(path).status_code, 403, path)
-            self.assertEqual(self.app.test_client().get(path, headers={"Accept": "application/json"}).status_code, 401, path)
+            self.assertEqual(
+                self.app.test_client().get(path, headers={"Accept": "application/json"}).status_code,
+                401,
+                path,
+            )
             self.assertEqual(self.client("root").get(path).status_code, 200, path)
         self.assertEqual(self.client("alice").get("/home").status_code, 200)
-        self.assertEqual(self.client("root").get("/home").status_code, 302)          # admin lands on the dashboard
-        self.assertEqual(self.client("root").get("/admin", headers={"Accept": "application/json"}).get_json().keys(), {"gpus", "held"})
+        self.assertEqual(
+            self.client("root").get("/home").status_code, 302
+        )  # admin lands on the dashboard
+        self.assertEqual(
+            self.client("root").get("/admin", headers={"Accept": "application/json"}).get_json().keys(),
+            {"gpus", "held"},
+        )
 
     def test_decline_provider_request(self):
-        pid, _ = self.repo.create_provider(self.repo.verify_login("alice", "pw-alice")["user_id"], "alice-pc")
-        self.assertEqual(self.client("alice").post(f"/providers/{pid}/decline", json={}).status_code, 403)
+        pid, _ = self.repo.create_provider(
+            self.repo.verify_login("alice", "pw-alice")["user_id"], "alice-pc"
+        )
+        self.assertEqual(
+            self.client("alice").post(f"/providers/{pid}/decline", json={}).status_code, 403
+        )
         self.assertEqual(self.client("root").post(f"/providers/{pid}/decline", json={}).status_code, 200)
         self.assertIsNone(self.repo.get_provider(pid))
         self.assertEqual(self.client("root").post(f"/providers/{pid}/decline", json={}).status_code, 404)
         # a provider that has already run jobs cannot be deleted, only suspended
-        pid2, _ = self.repo.create_provider(self.repo.verify_login("alice", "pw-alice")["user_id"], "used-pc", accepts_scripts=1)
-        self.repo.set_provider_approved(pid2, 1); self.repo.touch_provider(pid2)
-        gid = self.repo.sync_provider_gpus(pid2, [dict(device_index=0, name="G", gpu_type="G", memory_gb=4)])[0]
+        pid2, _ = self.repo.create_provider(
+            self.repo.verify_login("alice", "pw-alice")["user_id"], "used-pc", accepts_scripts=1
+        )
+        self.repo.set_provider_approved(pid2, 1)
+        self.repo.touch_provider(pid2)
+        gid = self.repo.sync_provider_gpus(
+            pid2, [dict(device_index=0, name="G", gpu_type="G", memory_gb=4)]
+        )[0]
         j = self.repo.submit_job(self.repo.verify_login("bob", "pw-bob")["user_id"], "matmul", 1, 1, 3)
         self.repo.commit_assignment(j, gid, 0, 100, "x")
-        self.assertEqual(self.client("root").post(f"/providers/{pid2}/decline", json={}).status_code, 409)
+        self.assertEqual(
+            self.client("root").post(f"/providers/{pid2}/decline", json={}).status_code, 409
+        )
 
     def test_admin_stats_and_fleet_view(self):
         owner = self.repo.verify_login("alice", "pw-alice")["user_id"]
         pid, _ = self.repo.create_provider(owner, "lab")
-        self.repo.sync_provider_gpus(pid, [dict(device_index=i, name=f"G{i}", gpu_type="G", memory_gb=8) for i in range(2)])
+        self.repo.sync_provider_gpus(
+            pid, [dict(device_index=i, name=f"G{i}", gpu_type="G", memory_gb=8) for i in range(2)]
+        )
         self.assertEqual(self.repo.admin_stats()["pending_providers"], 1)
-        self.repo.set_provider_approved(pid, 1); self.repo.touch_provider(pid)
+        self.repo.set_provider_approved(pid, 1)
+        self.repo.touch_provider(pid)
         fleet = {f["name"]: f for f in self.repo.fleet_view()}
-        self.assertEqual((fleet["lab"]["total"], fleet["lab"]["allocated"], fleet["lab"]["available"], fleet["lab"]["percent"]), (2, 0, 2, 0))
+        self.assertEqual(
+            (
+                fleet["lab"]["total"],
+                fleet["lab"]["allocated"],
+                fleet["lab"]["available"],
+                fleet["lab"]["percent"],
+            ),
+            (2, 0, 2, 0),
+        )
         j = self.repo.submit_job(owner, "matmul", 1, 1, 3)
         self.repo.commit_assignment(j, fleet["lab"]["gpus"][0]["gpu_id"], 0, 100, "x")
         f = {f["name"]: f for f in self.repo.fleet_view()}["lab"]
@@ -240,6 +354,70 @@ class E4Tests(unittest.TestCase):
         self.repo.rename_gpu(self.gpu, "<script>alert(1)</script>")
         html = self.client("alice").get("/pool").get_data(as_text=True)
         self.assertNotIn("<script>alert(1)</script>", html)
+
+    def test_next_and_back_cannot_leave_the_site(self):
+        for bad in ("//evil.example", "/\\evil.example", "https://evil.example"):
+            c = self._client_with_token()
+            r = c.post("/login", query_string={"next": bad}, data=self._login_form())
+            self.assertEqual(r.status_code, 302)
+            self.assertNotIn("evil", r.headers.get("Location", ""), bad)
+        c = self.client("root")
+        with c.session_transaction() as sess:
+            sess["csrf"] = "t"
+        r = c.post(
+            f"/admin/gpus/{self.gpu}/rename",
+            data={"name": "n", "back": "/\\evil.example", "csrf_token": "t"},
+        )
+        self.assertEqual(r.headers["Location"], "/admin/devices")
+
+    def _client_with_token(self):
+        c = self.app.test_client()
+        with c.session_transaction() as sess:
+            sess["csrf"] = "t"
+        return c
+
+    def _login_form(self):
+        return {"username": "alice", "password": "pw-alice", "csrf_token": "t"}
+
+    def test_json_body_that_is_not_an_object_is_not_a_crash(self):
+        c = self.client("alice")
+        self.assertEqual(c.post("/jobs", json=[1]).status_code, 400)
+        self.assertEqual(c.delete("/api/files", json=[1]).status_code, 404)
+        self.assertEqual(self.app.test_client().post("/login", json=[1]).status_code, 401)
+
+    def test_bad_terminal_offset_is_ignored(self):
+        c = self.client("alice")
+        job = {"project_name": "p", "kind": "session", "memory_gb": 1, "duration_min": 1, "priority": 3}
+        jid = c.post("/jobs", json=job).get_json()["job_id"]
+        owner = self.repo.verify_login("root", "pw-root")["user_id"]
+        pid, _ = self.repo.create_provider(owner, "box", approved=1, accepts_scripts=1)
+        self.repo.touch_provider(pid)
+        card = dict(device_index=0, name="G", gpu_type="G", memory_gb=4)
+        gpu = self.repo.sync_provider_gpus(pid, [card])[0]
+        self.repo.commit_assignment(jid, gpu, 0, 100, "x")
+        self.assertEqual(c.get(f"/jobs/{jid}/term?after=abc").status_code, 200)
+
+    def test_non_ascii_csrf_token_is_rejected_cleanly(self):
+        c = self.client("alice")
+        with c.session_transaction() as sess:
+            sess["csrf"] = "t"
+        self.assertEqual(c.post("/logout", data={"csrf_token": "\u00e9"}).status_code, 400)
+
+    def test_backup_filename_is_safe_for_a_header(self):
+        self.repo.create_user('a"b', "pw-x", "submitter")
+        c = self.app.test_client()
+        c.post("/login", json={"username": 'a"b', "password": "pw-x"})
+        header = c.get("/api/files/backup.zip").headers["Content-Disposition"]
+        self.assertIn('filename="a_b_project.zip"', header)
+
+    def test_secret_key_file_is_owner_only(self):
+        old = config.DATA_DIR
+        config.DATA_DIR = self.tmp
+        self.addCleanup(setattr, config, "DATA_DIR", old)
+        key = _secret_key()
+        self.assertEqual(key, _secret_key())
+        if os.name == "posix":
+            self.assertEqual(os.stat(os.path.join(self.tmp, "secret_key")).st_mode & 0o077, 0)
 
 
 if __name__ == "__main__":

@@ -1,15 +1,6 @@
-"""E4: login session, role guard and CSRF protection.
+"""Login session, role guard, CSRF token and login rate limit for the web app.
 
-This small module holds the security helpers that app.py plugs into every request:
-
-* current_user()   - who is logged in (read from the signed session cookie).
-* login_required   - decorator: no login -> 401 (JSON clients) or redirect to /login (browsers).
-* admin_required   - decorator: login AND role == "admin", otherwise 403.
-* csrf_token() / check_csrf() - stops another website from making the browser post a form for us.
-* too_many_failures / note_failure / clear_failures - login lockout (5 wrong tries per minute per IP).
-
-All checks run on the SERVER. Hiding a button in the page is not security, because anyone can
-send a request by hand, so every protected route is guarded here.
+Every check runs on the server, because hiding a button does not stop a hand-made request.
 """
 import hmac
 import secrets
@@ -18,26 +9,23 @@ from functools import wraps
 
 from flask import abort, g, jsonify, redirect, request, session, url_for
 
-# In-memory table for the login limiter. Key = client IP, value = (number of failures, time of the
-# first failure in the current window). It resets when the server restarts, which is fine for a
-# small project; a real system would keep it in a database or Redis.
-_FAILS = {}            # ip -> (count, first_failure_time): tiny brute-force limiter
+# ip -> (failure count, time of first failure). In memory only, so a restart clears it.
+_FAILS = {}
 
 
 def wants_json():
-    """True if the caller is an API client (sent JSON, or prefers JSON over HTML).
-
-    Used to decide the error style: JSON clients get {"error": ...} with a status code,
-    browsers get a redirect or an HTML error page."""
-    return request.is_json or request.accept_mimetypes.best_match(["text/html", "application/json"]) == "application/json"
+    """True for API clients, which get JSON errors where browsers get a redirect or an HTML page."""
+    if request.is_json:
+        return True
+    return request.accept_mimetypes.best_match(["text/html", "application/json"]) == "application/json"
 
 
 def current_user():
-    """Return the logged-in user row (dict-like) or None.
+    """The logged-in user row, or None.
 
-    The session cookie stores only the user id. We look the user up once per request and cache it
-    on flask.g (a per-request scratch object), so many calls cost one database read.
-    Looking up the row each time also means a deleted user or a changed role takes effect at once."""
+    The cookie only holds the id. Reading the row on each request means a deleted user or a changed
+    role takes effect immediately; g caches it for the rest of the request.
+    """
     if "user" not in g:
         uid = session.get("user_id")
         g.user = g.repo.get_user(uid) if uid else None
@@ -45,70 +33,62 @@ def current_user():
 
 
 def login_required(view):
-    """Decorator: run `view` only for a logged-in user.
-
-    Not logged in -> 401 JSON for API callers, otherwise redirect to the login page with
-    ?next= so we can send them back to where they wanted to go."""
-    @wraps(view)       # keep the original function name; Flask uses it as the endpoint name
-    def wrapper(*a, **kw):
+    """Answer 401 (API) or redirect to /login?next=... (browser) when nobody is logged in."""
+    @wraps(view)       # Flask takes the endpoint name from the function name
+    def wrapper(*args, **kwargs):
         if current_user() is None:
             if wants_json():
                 return jsonify(error="login required"), 401
             return redirect(url_for("login", next=request.path))
-        return view(*a, **kw)
+        return view(*args, **kwargs)
     return wrapper
 
 
 def admin_required(view):
-    """Role check on the SERVER for every admin route (FR19, FR20): hiding buttons is not access control."""
+    """Server-side role check for admin routes (FR19, FR20)."""
     @wraps(view)
-    @login_required        # login is checked first, so current_user() below is never None
-    def wrapper(*a, **kw):
+    @login_required    # runs first, so current_user() is never None below
+    def wrapper(*args, **kwargs):
         if current_user()["role"] != "admin":
             if wants_json():
                 return jsonify(error="admin only"), 403
             abort(403)
-        return view(*a, **kw)
+        return view(*args, **kwargs)
     return wrapper
 
 
 def csrf_token():
-    """Return this session's secret form token, creating it on first use.
-
-    It is put in a hidden field of every HTML form. An attacker's page cannot read it
-    (same-origin policy), so it cannot forge a valid form post."""
+    """This session's form token, created on first use. Other sites cannot read it, so cannot forge a post."""
     if "csrf" not in session:
-        session["csrf"] = secrets.token_hex(16)     # 16 random bytes = 32 hex characters
+        session["csrf"] = secrets.token_hex(16)
     return session["csrf"]
 
 
 def check_csrf():
-    """Form posts need the hidden token. JSON posts are protected by the content type
-    (a cross-site page cannot send application/json without a CORS preflight, which we never allow)."""
-    # Safe methods (GET) change nothing, and JSON requests are covered by the content-type rule.
-    if request.method not in ("POST", "PUT", "DELETE") or request.is_json:
+    """Require the hidden token on form posts.
+
+    JSON requests are exempt: another site cannot send application/json without a CORS preflight,
+    and we never allow one.
+    """
+    if request.method not in ("POST", "PUT", "PATCH", "DELETE") or request.is_json:
         return
     sent = request.form.get("csrf_token", "")
-    # compare_digest compares in constant time so timing cannot leak the token.
-    if not sent or not hmac.compare_digest(sent, session.get("csrf", "")):
+    # compare_digest takes constant time, so timing does not leak the token
+    if not sent or not hmac.compare_digest(sent.encode(), session.get("csrf", "").encode()):
         abort(400, "missing or invalid form token; reload the page and try again")
 
 
 def too_many_failures(ip):
-    """True if this IP already failed 5 or more logins within the last 60 seconds."""
-    c, t = _FAILS.get(ip, (0, 0))
-    if time.time() - t > 60:        # the window is over, so the old failures no longer count
-        return False
-    return c >= 5
+    """True after 5 failed logins from this IP within 60 seconds."""
+    count, first = _FAILS.get(ip, (0, 0))
+    return time.time() - first <= 60 and count >= 5
 
 
 def note_failure(ip):
-    """Record one failed login. A failure after the 60 s window starts a fresh count of 1;
-    otherwise we add 1 but keep the original window start time."""
-    c, t = _FAILS.get(ip, (0, 0))
-    _FAILS[ip] = (1, time.time()) if time.time() - t > 60 else (c + 1, t)
+    """Count a failed login; a failure after the 60 s window starts a new count."""
+    count, first = _FAILS.get(ip, (0, 0))
+    _FAILS[ip] = (1, time.time()) if time.time() - first > 60 else (count + 1, first)
 
 
 def clear_failures(ip):
-    """Forget this IP's failures (called after a successful login)."""
     _FAILS.pop(ip, None)

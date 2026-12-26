@@ -1,4 +1,4 @@
-/* Editor page: a compact VS Code-like workspace. Colours come from the portal theme; the code area is dark. */
+/* Editor page. Colours follow the portal theme, the code area is dark. */
 .ide{background:#fff;border:1px solid var(--line,#dbe3ef);border-radius:14px;overflow:hidden;font-size:14px}
 .ide-top{display:flex;align-items:center;gap:.8rem;padding:.55rem .8rem;border-bottom:1px solid var(--line,#dbe3ef);flex-wrap:wrap}
 .ide-run{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
@@ -48,5 +48,5 @@ textarea.ed-pane{padding:.6rem}
 #term-wrap .linkish{margin:.2rem .8rem}
 @media(max-width:820px){.ide-body{grid-template-columns:1fr;height:auto}.explorer{max-height:200px}.pane-wrap{height:50vh}}
 
-/* the HTML hidden attribute must win over the display rules above */
+/* otherwise the display rules above would override [hidden] */
 .ide [hidden], .ide-top [hidden] { display: none !important; }
